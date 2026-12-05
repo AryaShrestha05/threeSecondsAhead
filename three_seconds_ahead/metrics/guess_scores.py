@@ -27,70 +27,82 @@ from __future__ import annotations
 
 import numpy as np
 
+# A guess that ends more than 2 metres from where the car really ended counts as a "miss".
 MISS_THRESHOLD = 2.0  # metres; Argoverse uses 2 m
 
 
 def displacement_errors(pred: np.ndarray, gt: np.ndarray, k: int | None = None) -> np.ndarray:
-    """Distance in metres between every guessed point and the real point.
+    """For every car, every guess and every time step: how many metres was the guess off?
 
-    Args:
-        pred: (N, K, T, 2) guessed positions.
-        gt:   (N, T, 2) real positions.
-        k:    if given, keep only the first k guesses.
-
-    Returns:
-        (N, K, T) distances (K becomes k if k is given).
-
-    Raises:
-        ValueError: if the shapes don't match the ones above, or k is not in 1..K.
-
-    TODO(me): implement.
-    Hints:
-      - gt has no K axis. To subtract it from pred, give it one: gt[:, None]
-        turns (N, T, 2) into (N, 1, T, 2), and numpy repeats it across K
-        (this repeating is called "broadcasting").
-      - Distance between two points = length of their difference vector.
-        np.linalg.norm(..., axis=-1) takes the length along the last axis (x, y).
-      - Check shapes first and raise a clear error. A wrong shape that silently
-        broadcasts is the most common metric bug.
+    pred (N, K, T, 2) and gt (N, T, 2) go in; distances (N, K, T) come out.
     """
-    raise NotImplementedError("TODO(me)")
+    # Step 1: check the arrays have the shapes we expect.
+    # If they don't, numpy might still "make it work" and give silently wrong numbers,
+    # so we stop with a clear error message instead.
+    pred_has_4_axes = pred.ndim == 4                     # (N, K, T, 2)
+    gt_has_3_axes = gt.ndim == 3                         # (N, T, 2)
+    gt_points_are_xy = gt.shape[-1] == 2                 # last axis is (x, y)
+    same_number_of_cars = pred.shape[0] == gt.shape[0]   # both have N cars
+    same_steps_and_xy = pred.shape[2:] == gt.shape[1:]   # both have (T, 2) at the end
+    shapes_ok = pred_has_4_axes and gt_has_3_axes and gt_points_are_xy and same_number_of_cars and same_steps_and_xy
+    if not shapes_ok:
+        raise ValueError(f"expected pred (N, K, T, 2) and gt (N, T, 2), got {pred.shape} and {gt.shape}")
+
+    # Step 2: if asked, keep only the first k guesses (the k most confident ones).
+    if k is not None:
+        num_guesses = pred.shape[1]
+        if k < 1 or k > num_guesses:
+            raise ValueError(f"k must be in 1..{num_guesses}, got {k}")
+        pred = pred[:, :k]  # all cars, guesses 0..k-1
+
+    # Step 3: line the real path up with every guess.
+    # gt has no "guess" axis. Adding one with None turns (N, T, 2) into (N, 1, T, 2).
+    # numpy then reuses that one real path for all K guesses ("broadcasting").
+    gt_for_every_guess = gt[:, None]  # (N, 1, T, 2)
+
+    # Step 4: the gap between guess and reality at each point, as (dx, dy).
+    gaps = pred - gt_for_every_guess  # (N, K, T, 2)
+
+    # Step 5: turn each (dx, dy) into a distance in metres: sqrt(dx**2 + dy**2).
+    # axis=-1 means "do it along the last axis", i.e. combine the x and y.
+    distances = np.linalg.norm(gaps, axis=-1)  # (N, K, T)
+    return distances
 
 
 def min_ade(pred: np.ndarray, gt: np.ndarray, k: int | None = None) -> float:
-    """minADE@K in metres. pred (N, K, T, 2), gt (N, T, 2) -> float.
-
-    TODO(me): implement using displacement_errors.
-    Hint: three reductions, in this order: average over T, best over K, average over N.
-          Watch which axis each one is; after each reduction the shape shrinks.
-    """
-    raise NotImplementedError("TODO(me)")
+    """minADE: how far off the best guess is, on average over the whole 3 seconds. Metres."""
+    distances = displacement_errors(pred, gt, k)       # (N, K, T)
+    average_over_time = distances.mean(axis=2)         # (N, K)  each guess's average error
+    best_guess_per_car = average_over_time.min(axis=1)  # (N,)    keep each car's best guess
+    average_over_cars = best_guess_per_car.mean()      # one number for the whole dataset
+    return float(average_over_cars)
 
 
 def min_fde(pred: np.ndarray, gt: np.ndarray, k: int | None = None) -> float:
-    """minFDE@K in metres. pred (N, K, T, 2), gt (N, T, 2) -> float.
-
-    TODO(me): implement using displacement_errors.
-    Hint: the last time step is index -1 on the T axis.
-    """
-    raise NotImplementedError("TODO(me)")
+    """minFDE: how far off the best guess is at the very end (t = 3 s). Metres."""
+    distances = displacement_errors(pred, gt, k)       # (N, K, T)
+    final_step = distances[:, :, -1]                   # (N, K)  -1 = the last time step
+    best_guess_per_car = final_step.min(axis=1)        # (N,)
+    average_over_cars = best_guess_per_car.mean()
+    return float(average_over_cars)
 
 
 def miss_rate(
     pred: np.ndarray, gt: np.ndarray, k: int | None = None, threshold: float = MISS_THRESHOLD
 ) -> float:
-    """MR@K, a fraction between 0 and 1. pred (N, K, T, 2), gt (N, T, 2) -> float.
-
-    TODO(me): implement using displacement_errors.
-    Hint: comparing an array to a number gives an array of True/False,
-          and the mean of True/False values is the fraction that are True.
-    """
-    raise NotImplementedError("TODO(me)")
+    """Miss rate: the fraction of cars (0 to 1) whose best guess ends more than `threshold` metres off."""
+    distances = displacement_errors(pred, gt, k)       # (N, K, T)
+    final_step = distances[:, :, -1]                   # (N, K)
+    best_guess_per_car = final_step.min(axis=1)        # (N,)
+    missed = best_guess_per_car > threshold            # (N,) True / False for each car
+    # The mean of True/False values is the fraction that are True (True counts as 1, False as 0).
+    return float(missed.mean())
 
 
 def evaluate(pred: np.ndarray, gt: np.ndarray, k: int | None = None) -> dict[str, float]:
-    """All three scores at once: {"minADE": ..., "minFDE": ..., "MR": ...}.
-
-    TODO(me): implement (one line once the three above work).
-    """
-    raise NotImplementedError("TODO(me)")
+    """All three scores at once, e.g. {"minADE": 1.97, "minFDE": 5.36, "MR": 0.77}."""
+    return {
+        "minADE": min_ade(pred, gt, k),
+        "minFDE": min_fde(pred, gt, k),
+        "MR": miss_rate(pred, gt, k),
+    }

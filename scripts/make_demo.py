@@ -7,8 +7,7 @@ and writes a page in demo/out/, which you open in a browser.
     uv run python scripts/make_demo.py --shard PATH.npz      # real Waymo examples
     uv run python scripts/make_demo.py --open                # also open the page
 
-Scores in the page come from YOUR metrics code (three_seconds_ahead/metrics).
-Until that's filled in, the page shows the arrows without scores.
+Scores in the page come from three_seconds_ahead/metrics.
 """
 
 from __future__ import annotations
@@ -192,15 +191,9 @@ def simulate(scene: PracticeScene, rng: np.random.Generator) -> tuple[np.ndarray
 # ---------------------------------------------------------------- shared
 
 
-def scores_for(pred: np.ndarray, fut: np.ndarray) -> dict | None:
-    """One example's scores from the user's metrics, or None if not written yet.
-
-    pred (1, K, T, 2), fut (T, 2).
-    """
-    try:
-        return {"ade": min_ade(pred, fut[None]), "fde": min_fde(pred, fut[None])}
-    except NotImplementedError:
-        return None
+def scores_for(pred: np.ndarray, fut: np.ndarray) -> dict:
+    """pred (1, K, T, 2), fut (T, 2) -> one example's scores."""
+    return {"ade": min_ade(pred, fut[None]), "fde": min_fde(pred, fut[None])}
 
 
 def example_record(title: str, note: str, hist: np.ndarray, hist_valid: np.ndarray, fut: np.ndarray,
