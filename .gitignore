@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+data/*
+!data/.gitkeep
+demo/out/
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# AI assistant and editor config
+CLAUDE.md
+AGENTS.md
+LEARNING.md
+.claude/
+.cursor/
+.vscode/
+.idea/

@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Three Seconds Ahead · guesser demo</title>
+<style>
+  :root {
+    --bg: #0e1013; --panel: #161a1f; --line: #262c34; --text: #e8eaed; --dim: #8b939e;
+    --real: #ffffff; --g0: #4ea8ff; --g1: #ffb547; --g2: #c58cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 18px 24px 10px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  header .src { color: var(--dim); }
+  main { display: grid; grid-template-columns: 240px 1fr 300px; gap: 16px; padding: 6px 24px 24px;
+         height: calc(100vh - 56px); min-height: 520px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; height: auto; } #stage { height: 60vh; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  #list { overflow-y: auto; padding: 6px; }
+  #list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text);
+                 padding: 9px 10px; border-radius: 7px; font: inherit; cursor: pointer; }
+  #list button:hover { background: #1e232a; }
+  #list button[aria-current="true"] { background: #232a33; box-shadow: inset 3px 0 0 var(--g0); }
+  #list .n { color: var(--dim); margin-right: 6px; font-variant-numeric: tabular-nums; }
+  #center { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  #stage { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+  svg { width: 100%; height: 100%; display: block; }
+  #controls { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+  #play { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--text); color: var(--bg);
+          font-size: 15px; cursor: pointer; flex: none; }
+  #time { flex: 1; accent-color: var(--g0); }
+  #clock { font-variant-numeric: tabular-nums; width: 52px; text-align: right; color: var(--dim); }
+  #info { padding: 16px; overflow-y: auto; }
+  #info h2 { font-size: 16px; margin: 0 0 6px; }
+  #info p { color: #c3c8cf; margin: 0 0 14px; }
+  .key { display: flex; align-items: center; gap: 9px; margin: 7px 0; cursor: pointer; user-select: none; }
+  .key input { margin: 0; accent-color: var(--g0); }
+  .swatch { width: 22px; height: 3px; border-radius: 2px; flex: none; }
+  .swatch.dash { background: repeating-linear-gradient(90deg, var(--real) 0 5px, transparent 5px 9px); }
+  .swatch.dots { background: radial-gradient(circle, #9aa3ad 1.6px, transparent 2px) 0 50% / 6px 6px repeat-x; height: 6px; }
+  h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 18px 0 6px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: right; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  td:first-child, th:first-child { text-align: left; }
+  .miss { color: #ff7a7a; } .hit { color: #6fdc8c; }
+  .todo { background: #1f1a10; border: 1px solid #4a3a17; color: #f1d39a; padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: #0003; padding: 1px 4px; border-radius: 4px; }
+  .hint { color: var(--dim); font-size: 12px; margin-top: 14px; }
+  .lbl { font: 600 1px ui-sans-serif, system-ui, sans-serif; paint-order: stroke; stroke: var(--bg); stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Three Seconds Ahead · where will this car be?</h1>
+  <span class="src" id="source"></span>
+</header>
+<main>
+  <nav id="list" class="panel" aria-label="Examples"></nav>
+  <section id="center">
+    <div id="stage" class="panel"><svg id="view" preserveAspectRatio="xMidYMid meet"></svg></div>
+    <div id="controls" class="panel">
+      <button id="play" aria-label="Play">▶</button>
+      <input id="time" type="range" min="0" max="3" step="0.01" value="0" aria-label="Time">
+      <span id="clock">0.0 s</span>
+    </div>
+  </section>
+  <aside id="info" class="panel">
+    <h2 id="title"></h2>
+    <p id="note"></p>
+    <h3>Show</h3>
+    <div id="keys"></div>
+    <h3>How far off were the guesses?</h3>
+    <div id="scores"></div>
+    <p class="hint">Space = play/pause · ←/→ = previous/next example.<br>
+      The view is from the car's own point of view: it starts at the centre, facing right.</p>
+  </aside>
+</main>
+
+<script>
+const DATA = /*__DATA__*/null;
+const COLORS = ["var(--g0)", "var(--g1)", "var(--g2)"];
+const HEX = ["#4ea8ff", "#ffb547", "#c58cff"];
+const CAR_L = 4.6, CAR_W = 1.9, MISS_M = 2.0;
+
+const state = { i: 0, t: 0, playing: false, show: {}, last: 0 };
+DATA.guessers.forEach(g => state.show[g] = true);
+state.show.__real = true;
+
+const $ = id => document.getElementById(id);
+const svg = $("view");
+$("source").textContent = DATA.source + " · " + DATA.examples.length + " examples";
+
+// ---- geometry helpers (x forward, y left; SVG y points down, so flip y)
+const P = ([x, y]) => `${x.toFixed(3)},${(-y).toFixed(3)}`;
+const lerp = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+function startPoint(ex) {
+  for (let k = ex.past.length - 1; k >= 0; k--) if (ex.past_valid[k]) return ex.past[k];
+  return [0, 0];
+}
+function pointAt(path, t) {            // path: [now, 0.1 s, ..., 3.0 s] (31 points)
+  const f = Math.min(Math.max(t / DATA.dt, 0), path.length - 1);
+  const k = Math.min(Math.floor(f), path.length - 2);
+  return lerp(path[k], path[k + 1], f - k);
+}
+function headingAt(path, t, fallback) {
+  const a = pointAt(path, Math.max(t - 0.05, 0)), b = pointAt(path, Math.min(t + 0.05, 3));
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  return Math.hypot(dx, dy) < 0.02 ? fallback : Math.atan2(dy, dx);
+}
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+function bounds(ex) {
+  const pts = [...ex.past.filter((_, k) => ex.past_valid[k]), ...ex.future, ...Object.values(ex.guesses).flat(),
+               ...ex.neighbors.flat()];
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const pad = 7, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const w = Math.max(x1 - x0 + 2 * pad, 24), h = Math.max(y1 - y0 + 2 * pad, 16);
+  return { x: cx - w / 2, y: -cy - h / 2, w, h };
+}
+
+function car(p, yaw, fill, opacity, stroke = "none") {
+  const deg = (-yaw * 180 / Math.PI).toFixed(2);
+  return `<g transform="translate(${P(p)}) rotate(${deg})" opacity="${opacity}">
+    <rect x="${-CAR_L / 2}" y="${-CAR_W / 2}" width="${CAR_L}" height="${CAR_W}" rx="0.5"
+          fill="${fill}" stroke="${stroke}" stroke-width="0.12"/>
+    <rect x="${CAR_L / 2 - 1.5}" y="${-CAR_W / 2 + 0.25}" width="0.9" height="${CAR_W - 0.5}" rx="0.2" fill="#0e1013" opacity=".55"/>
+  </g>`;
+}
+
+// ---- drawing
+function draw() {
+  const ex = DATA.examples[state.i];
+  const b = state.view;
+  const fs = b.w / 55;                           // text size in metres, scaled to the zoom
+  const start = startPoint(ex);
+  const real = [start, ...ex.future];
+  let s = `<defs>${HEX.map((c, k) =>
+    `<marker id="arrow${k}" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse">
+       <path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`).join("")}</defs>`;
+
+  // grid every 5 m, with a 10 m scale bar
+  const g0x = Math.floor(b.x / 5) * 5, g0y = Math.floor(b.y / 5) * 5;
+  for (let x = g0x; x <= b.x + b.w; x += 5)
+    s += `<line x1="${x}" y1="${b.y}" x2="${x}" y2="${b.y + b.h}" stroke="${x % 10 ? "#171b21" : "#1d222a"}" stroke-width="${b.w / 900}"/>`;
+  for (let y = g0y; y <= b.y + b.h; y += 5)
+    s += `<line x1="${b.x}" y1="${y}" x2="${b.x + b.w}" y2="${y}" stroke="${y % 10 ? "#171b21" : "#1d222a"}" stroke-width="${b.w / 900}"/>`;
+  const sbx = b.x + b.w * 0.04, sby = b.y + b.h - b.h * 0.05;
+  s += `<line x1="${sbx}" y1="${sby}" x2="${sbx + 10}" y2="${sby}" stroke="#5c6570" stroke-width="${fs / 6}"/>
+        <text x="${sbx + 5}" y="${sby - fs * 0.5}" fill="#5c6570" font-size="${fs}" text-anchor="middle" class="lbl" stroke-width="0">10 m</text>`;
+
+  // 2 m "miss" circle around where the car really ends up
+  const end = ex.future[ex.future.length - 1];
+  s += `<circle cx="${end[0]}" cy="${-end[1]}" r="${MISS_M}" fill="#ffffff08" stroke="#ffffff40" stroke-width="${fs / 10}" stroke-dasharray="${fs / 3} ${fs / 4}"/>
+        <text x="${end[0]}" y="${-end[1] - MISS_M - fs * 0.5}" fill="#ffffff70" font-size="${fs * 0.8}" text-anchor="middle" class="lbl" stroke-width="${fs * 0.25}">2 m miss zone</text>`;
+
+  // neighbours: trail + car at "now"
+  for (const n of ex.neighbors) {
+    if (n.length > 1) s += `<polyline points="${n.map(P).join(" ")}" fill="none" stroke="#3a424c" stroke-width="${fs / 5}"/>`;
+    const yaw = n.length > 1 ? Math.atan2(n.at(-1)[1] - n.at(-2)[1], n.at(-1)[0] - n.at(-2)[0]) : 0;
+    s += car(n.at(-1), yaw, "#3a424c", 0.9);
+  }
+
+  // past second: fading dots
+  ex.past.forEach((p, k) => {
+    if (!ex.past_valid[k]) return;
+    s += `<circle cx="${p[0]}" cy="${-p[1]}" r="${fs / 4}" fill="#9aa3ad" opacity="${0.25 + 0.75 * k / (ex.past.length - 1)}"/>`;
+  });
+
+  // what really happened
+  if (state.show.__real) {
+    s += `<polyline points="${real.map(P).join(" ")}" fill="none" stroke="var(--real)" stroke-width="${fs / 6}"
+            stroke-dasharray="${fs / 2} ${fs / 3}" opacity=".85"/>`;
+  }
+
+  // guesses: arrow along the path, dots at 1 s / 2 s / 3 s
+  DATA.guessers.forEach((name, k) => {
+    if (!state.show[name]) return;
+    const path = [start, ...ex.guesses[name]];
+    s += `<polyline points="${path.map(P).join(" ")}" fill="none" stroke="${HEX[k]}" stroke-width="${fs / (2.2 + 1.6 * k)}"
+            stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow${k})" opacity=".9"/>`;
+    for (const sec of [1, 2]) {
+      const p = path[Math.round(sec / DATA.dt)];
+      s += `<circle cx="${p[0]}" cy="${-p[1]}" r="${fs / 3}" fill="${HEX[k]}" stroke="var(--bg)" stroke-width="${fs / 10}"/>`;
+    }
+  });
+
+  // ghost cars at time t, with a line showing how far each guess is from the real car
+  const t = state.t;
+  const realP = pointAt(real, t), realYaw = headingAt(real, t, 0);
+  let labels = "";
+  DATA.guessers.forEach((name, k) => {
+    if (!state.show[name] || t <= 0) return;
+    const path = [start, ...ex.guesses[name]];
+    const gp = pointAt(path, t);
+    const d = dist(gp, realP);
+    s += car(gp, headingAt(path, t, realYaw), HEX[k], 0.55, HEX[k]);
+    if (d > 0.3) {
+      const mid = lerp(gp, realP, 0.5);
+      s += `<line x1="${gp[0]}" y1="${-gp[1]}" x2="${realP[0]}" y2="${-realP[1]}" stroke="${HEX[k]}" stroke-width="${fs / 10}" stroke-dasharray="${fs / 5} ${fs / 6}"/>`;
+      labels += `<text x="${mid[0]}" y="${-mid[1] - fs * 0.4}" font-size="${fs}" fill="${HEX[k]}" text-anchor="middle" class="lbl" stroke-width="${fs * 0.3}">${d.toFixed(1)} m</text>`;
+    }
+  });
+
+  // the real car (on top), and a faint outline of where it was at "now"
+  if (t > 0) s += car(start, headingAt(real, 0, 0), "none", 0.5, "#ffffff80");
+  s += car(realP, realYaw, "#f4f5f7", 1) + labels;   // labels last so nothing hides them
+  svg.innerHTML = s;
+
+  $("time").value = t;
+  $("clock").textContent = t.toFixed(1) + " s";
+  $("play").textContent = state.playing ? "❚❚" : "▶";
+  $("play").setAttribute("aria-label", state.playing ? "Pause" : "Play");
+}
+
+// ---- side panels
+function select(i) {
+  state.i = (i + DATA.examples.length) % DATA.examples.length;
+  const ex = DATA.examples[state.i];
+  state.view = bounds(ex);
+  svg.setAttribute("viewBox", `${state.view.x} ${state.view.y} ${state.view.w} ${state.view.h}`);
+  $("title").textContent = ex.title;
+  $("note").textContent = ex.note;
+  document.querySelectorAll("#list button").forEach((btn, k) => btn.setAttribute("aria-current", k === state.i));
+  renderScores(ex);
+  state.t = 0; state.playing = false;
+  draw();
+}
+
+function renderScores(ex) {
+  const have = DATA.guessers.every(g => ex.scores[g]);
+  if (!have) {
+    $("scores").innerHTML = `<div class="todo">No scores yet: they come from <b>your</b> metrics code.
+      Fill in <code>metrics/guess_scores.py</code>, then rerun <code>scripts/make_demo.py</code>.
+      Until then, the <b>m</b> labels on the map show the gap at the current moment.</div>`;
+    return;
+  }
+  const rows = DATA.guessers.map((g, k) => {
+    const { ade, fde } = ex.scores[g], miss = fde > MISS_M;
+    return `<tr><td><span class="swatch" style="display:inline-block;vertical-align:middle;margin-right:7px;background:${HEX[k]}"></span>${g}</td>
+      <td>${ade.toFixed(2)}</td><td>${fde.toFixed(2)}</td><td class="${miss ? "miss" : "hit"}">${miss ? "miss" : "ok"}</td></tr>`;
+  }).join("");
+  $("scores").innerHTML = `<table><tr><th>Guesser</th><th>Avg off (m)</th><th>Off at 3 s</th><th></th></tr>${rows}</table>`;
+}
+
+DATA.examples.forEach((ex, k) => {
+  const btn = document.createElement("button");
+  btn.innerHTML = `<span class="n">${k + 1}</span>`;
+  btn.append(ex.title);
+  btn.onclick = () => select(k);
+  $("list").append(btn);
+});
+
+const keys = [["__real", "What really happened", `<span class="swatch dash"></span>`],
+              ...DATA.guessers.map((g, k) => [g, g, `<span class="swatch" style="background:${HEX[k]}"></span>`])];
+$("keys").innerHTML = keys.map(([id, label, sw]) =>
+  `<label class="key"><input type="checkbox" data-id="${id}" checked>${sw}${label}</label>`).join("") +
+  `<div class="key" style="cursor:default"><span style="width:13px"></span><span class="swatch dots"></span>The past second (what the guessers see)</div>`;
+$("keys").addEventListener("change", e => { state.show[e.target.dataset.id] = e.target.checked; draw(); });
+
+// ---- playback
+function togglePlay() {
+  if (!state.playing && state.t >= 3) state.t = 0;
+  state.playing = !state.playing;
+  state.last = performance.now();
+  draw();
+  if (state.playing) requestAnimationFrame(tick);
+}
+function tick(now) {
+  if (!state.playing) return;
+  state.t = Math.min(state.t + (now - state.last) / 1000, 3);
+  state.last = now;
+  if (state.t >= 3) state.playing = false;
+  draw();
+  if (state.playing) requestAnimationFrame(tick);
+}
+$("play").onclick = togglePlay;
+$("time").oninput = e => { state.t = +e.target.value; state.playing = false; draw(); };
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type === "checkbox") return;
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  if (e.key === "ArrowRight") select(state.i + 1);
+  if (e.key === "ArrowLeft") select(state.i - 1);
+});
+
+const q = new URLSearchParams(location.hash.slice(1));   // e.g. guesser_demo.html#ex=2&t=1.5
+select((+q.get("ex") || 1) - 1);
+if (q.get("t")) { state.t = Math.min(Math.max(+q.get("t"), 0), 3); draw(); }
+</script>
+</body>
+</html>
