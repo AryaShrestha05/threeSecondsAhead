@@ -13,11 +13,6 @@ demo/out/
 .env.*
 !.env.example
 
-# AI assistant and editor config
-CLAUDE.md
-AGENTS.md
-LEARNING.md
-.claude/
-.cursor/
+# editor config
 .vscode/
 .idea/
