@@ -3,8 +3,14 @@
 Runs the real Python guessers (three_seconds_ahead.baselines) on example cars
 and writes a page in demo/out/, which you open in a browser.
 
+HOW IT WORKS
+    1. Get some cars: made-up practice scenes (simulate), or real Waymo examples.
+    2. Run every guesser on each car, and score it (example_record).
+    3. Pack everything as JSON and paste it into demo/template.html (write_page).
+       The page's JavaScript only draws; all the maths happens here in Python.
+
     uv run python scripts/make_demo.py                       # made-up practice scenes
-    uv run python scripts/make_demo.py --shard PATH.npz      # real Waymo examples
+    uv run python scripts/make_demo.py --examples PATH.npz   # real Waymo examples
     uv run python scripts/make_demo.py --open                # also open the page
 
 Scores in the page come from three_seconds_ahead/metrics.
@@ -22,19 +28,19 @@ from pathlib import Path
 import numpy as np
 
 from three_seconds_ahead.baselines import BASELINES
-from three_seconds_ahead.data.make_examples import DT, FUT_LEN, HIST_LEN, load_shards, to_target_frame
+from three_seconds_ahead.data.examples import FUTURE_STEPS, PAST_STEPS, STEP_SECONDS, load_examples, to_car_view
 from three_seconds_ahead.metrics import min_ade, min_fde
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "demo" / "template.html"
 OUT_DIR = ROOT / "demo" / "out"
-SUBSTEPS = 20  # finer simulation steps between 0.1 s samples, so curves are smooth
+SUBSTEPS = 20  # the simulation takes 20 small steps per 0.1 s, so curves come out smooth
 
 
 # ---------------------------------------------------------------- practice scenes
 
 
-@dataclass
+@dataclass  # a simple container for the values below
 class PracticeScene:
     title: str
     note: str  # what to look for
@@ -155,98 +161,122 @@ PRACTICE_SCENES = [
 
 
 def simulate(scene: PracticeScene, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """Drive the scene from t = -1 s to t = +3 s.
+    """Drive a made-up car from 1 s ago to 3 s from now, following the scene's speed and turn rules.
 
-    Returns:
-        hist (11, 5) and fut (30, 2), in the car's own point of view at "now"
-        (car at origin, facing +x), exactly like the converted Waymo examples.
+    Returns past (11, 5) and future (30, 2), from the car's own point of view at "now",
+    exactly like the real Waymo examples.
     """
-    num_steps = HIST_LEN + FUT_LEN  # 41 samples, 0.1 s apart
-    xy = np.zeros((num_steps, 2))  # (T, 2) world frame
-    heading = np.zeros(num_steps)  # (T,)
-    vel = np.zeros((num_steps, 2))  # (T, 2)
-    pos, yaw = np.zeros(2), 0.0
-    h = DT / SUBSTEPS
-    for i in range(num_steps):
-        t = (i - (HIST_LEN - 1)) * DT
-        if i > 0:
-            for j in range(SUBSTEPS):
-                tj = t - DT + j * h
-                v = scene.speed(tj)
-                pos = pos + v * h * np.array([np.cos(yaw), np.sin(yaw)])
-                yaw += scene.turn_rate(tj) * h
-        xy[i], heading[i] = pos, yaw
-        vel[i] = scene.speed(t) * np.array([np.cos(yaw), np.sin(yaw)])
+    num_moments = PAST_STEPS + FUTURE_STEPS  # 41 moments, 0.1 s apart
+    xy = np.zeros((num_moments, 2))  # (41, 2) positions on a made-up map
+    heading = np.zeros(num_moments)  # (41,)
+    velocity = np.zeros((num_moments, 2))  # (41, 2)
 
+    position = np.zeros(2)  # the car starts at (0, 0) on the map...
+    direction = 0.0  # ...facing +x
+    small_step = STEP_SECONDS / SUBSTEPS  # seconds per small step
+
+    for moment in range(num_moments):
+        time = (moment - (PAST_STEPS - 1)) * STEP_SECONDS  # -1.0, -0.9, ..., 0.0 (now), ..., 3.0
+
+        # Drive from the previous moment to this one in small steps:
+        # move a little in the direction we face, then turn a little.
+        if moment > 0:
+            for step in range(SUBSTEPS):
+                step_time = time - STEP_SECONDS + step * small_step
+                speed = scene.speed(step_time)
+                facing = np.array([np.cos(direction), np.sin(direction)])  # unit arrow we face along
+                position = position + speed * small_step * facing
+                direction = direction + scene.turn_rate(step_time) * small_step
+
+        xy[moment] = position
+        heading[moment] = direction
+        facing = np.array([np.cos(direction), np.sin(direction)])
+        velocity[moment] = scene.speed(time) * facing
+
+    # Shaky tracking: add random wobble, like positions measured from phone video.
     if scene.noise_m:
         xy = xy + rng.normal(0, scene.noise_m / 2, xy.shape)
         heading = heading + rng.normal(0, 0.05, heading.shape)
 
-    now = HIST_LEN - 1
-    valid = np.ones(num_steps, dtype=bool)
-    local = to_target_frame(xy, vel, heading, valid, origin=xy[now], yaw=float(heading[now]))  # (41, 5)
-    return local[:HIST_LEN], local[HIST_LEN:, :2]
+    # Redraw from the car's point of view at "now", like examples.py does for Waymo cars.
+    now = PAST_STEPS - 1
+    seen = np.ones(num_moments, dtype=bool)
+    car_view = to_car_view(xy, velocity, heading, seen, origin=xy[now], car_heading=float(heading[now]))  # (41, 5)
+    past = car_view[:PAST_STEPS]  # (11, 5)
+    future = car_view[PAST_STEPS:, :2]  # (30, 2)
+    return past, future
 
 
 # ---------------------------------------------------------------- shared
 
 
-def scores_for(pred: np.ndarray, fut: np.ndarray) -> dict:
-    """pred (1, K, T, 2), fut (T, 2) -> one example's scores."""
-    return {"ade": min_ade(pred, fut[None]), "fde": min_fde(pred, fut[None])}
+def scores_for(guesses: np.ndarray, future: np.ndarray) -> dict:
+    """guesses (1, K, T, 2), future (T, 2) -> one example's scores."""
+    return {"ade": min_ade(guesses, future[None]), "fde": min_fde(guesses, future[None])}
 
 
-def example_record(title: str, note: str, hist: np.ndarray, hist_valid: np.ndarray, fut: np.ndarray,
+def example_record(title: str, note: str, past: np.ndarray, past_seen: np.ndarray, future: np.ndarray,
                    neighbors: list[list[list[float]]] | None = None) -> dict:
     """Run every guesser on one car and package everything the page draws.
 
-    hist (11, 5), hist_valid (11,), fut (30, 2).
+    past (11, 5), past_seen (11,), future (30, 2).
     """
-    guesses, scores = {}, {}
+    paths, scores = {}, {}
     for name, guesser in BASELINES.items():
-        pred = guesser(hist[None], hist_valid[None])  # (1, 1, 30, 2)
-        guesses[name] = pred[0, 0].round(3).tolist()
-        scores[name] = scores_for(pred, fut)
+        guesses = guesser(past[None], past_seen[None])  # (1, 1, 30, 2)
+        paths[name] = guesses[0, 0].round(3).tolist()
+        scores[name] = scores_for(guesses, future)
     return {
         "title": title,
         "note": note,
-        "past": hist[:, :2].round(3).tolist(),
-        "past_valid": hist_valid.tolist(),
-        "future": fut.round(3).tolist(),
-        "guesses": guesses,
+        "past": past[:, :2].round(3).tolist(),
+        "past_valid": past_seen.tolist(),
+        "future": future.round(3).tolist(),
+        "guesses": paths,
         "scores": scores,
         "neighbors": neighbors or [],
     }
 
 
 def practice_examples(seed: int) -> list[dict]:
-    rng = np.random.default_rng(seed)
-    out = []
+    """Every practice scene, simulated, run through the guessers."""
+    rng = np.random.default_rng(seed)  # random numbers for the wobble; same seed = same wobble
+    records = []
     for scene in PRACTICE_SCENES:
-        hist, fut = simulate(scene, rng)
-        out.append(example_record(scene.title, scene.note, hist, np.ones(HIST_LEN, dtype=bool), fut))
-    return out
+        past, future = simulate(scene, rng)
+        always_seen = np.ones(PAST_STEPS, dtype=bool)
+        records.append(example_record(scene.title, scene.note, past, always_seen, future))
+    return records
 
 
-def shard_examples(paths: list[Path], count: int, seed: int) -> list[dict]:
-    shard = load_shards(paths)
-    n = len(shard["hist"])
+def waymo_examples(paths: list[Path], count: int, seed: int) -> list[dict]:
+    """`count` random real cars from the example files, run through the guessers."""
+    examples = load_examples(paths)
+    num_cars = len(examples["past"])
     rng = np.random.default_rng(seed)
-    picks = rng.choice(n, size=min(count, n), replace=False)
-    out = []
-    for i in sorted(picks):
-        nbrs = []
-        for hist_xy, valid in zip(shard["nbr_hist"][i, :, :, :2], shard["nbr_valid"][i]):  # (11, 2), (11,)
-            if valid.any():
-                nbrs.append(hist_xy[valid].round(3).tolist())
-        title = f"Waymo car {shard['track_id'][i]} · scene {str(shard['scenario_id'][i])[:8]}"
-        out.append(example_record(title, "A real car from the Waymo data. Grey trails are nearby road users.",
-                                  shard["hist"][i], shard["hist_valid"][i], shard["fut"][i], nbrs))
-    return out
+    picked = rng.choice(num_cars, size=min(count, num_cars), replace=False)  # random cars, no repeats
+
+    records = []
+    for car in sorted(picked):
+        # Each neighbour's trail: its x, y at the moments it was seen.
+        trails = []
+        for neighbour in range(examples["neighbour_past"].shape[1]):
+            seen = examples["neighbour_past_seen"][car, neighbour]  # (11,)
+            if seen.any():
+                xy = examples["neighbour_past"][car, neighbour, :, :2]  # (11, 2)
+                trails.append(xy[seen].round(3).tolist())
+
+        title = f"Waymo car {examples['track_id'][car]} · scene {str(examples['scenario_id'][car])[:8]}"
+        note = "A real car from the Waymo data. Grey trails are nearby road users."
+        records.append(example_record(
+            title, note, examples["past"][car], examples["past_seen"][car], examples["future"][car], trails
+        ))
+    return records
 
 
 def write_page(examples: list[dict], source: str, out: Path) -> None:
-    data = {"source": source, "dt": DT, "guessers": list(BASELINES), "examples": examples}
+    """Paste the data into the page template and save it."""
+    data = {"source": source, "dt": STEP_SECONDS, "guessers": list(BASELINES), "examples": examples}
     payload = json.dumps(data).replace("</", "<\\/")  # never let data close the <script> tag
     html = TEMPLATE.read_text().replace("/*__DATA__*/null", payload)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -254,16 +284,17 @@ def write_page(examples: list[dict], source: str, out: Path) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--shard", type=Path, nargs="+", help="converted .npz shard(s); default: practice scenes")
-    p.add_argument("--count", type=int, default=25, help="how many Waymo examples to show")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--out", type=Path, help="where to write the page (default: demo/out/...)")
-    p.add_argument("--open", action="store_true", help="open the page in your browser")
-    args = p.parse_args()
+    # Command-line options, e.g. --examples file.npz --open
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--examples", type=Path, nargs="+", help="example file(s) (.npz); default: practice scenes")
+    parser.add_argument("--count", type=int, default=25, help="how many Waymo examples to show")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", type=Path, help="where to write the page (default: demo/out/...)")
+    parser.add_argument("--open", action="store_true", help="open the page in your browser")
+    args = parser.parse_args()
 
-    if args.shard:
-        examples, source = shard_examples(args.shard, args.count, args.seed), "Waymo examples"
+    if args.examples:
+        examples, source = waymo_examples(args.examples, args.count, args.seed), "Waymo examples"
         out = args.out or OUT_DIR / "waymo_demo.html"
     else:
         examples, source = practice_examples(args.seed), "Practice scenes (made up)"

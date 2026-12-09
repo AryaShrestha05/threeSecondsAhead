@@ -1,4 +1,4 @@
-"""Convert every downloaded Waymo file in data/waymo/raw/ into example files.
+"""Turn every downloaded Waymo file in data/waymo/raw/ into an example file.
 
     uv run python scripts/convert_waymo.py
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from three_seconds_ahead.data.make_examples import convert_tfrecord
+from three_seconds_ahead.data.examples import convert_waymo_file
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = PROJECT_ROOT / "data/waymo/raw"
@@ -26,30 +26,30 @@ TEST_FILES = {"validation.tfrecord-00000-of-00150"}
 
 def main() -> None:
     # Waymo names its files like "validation.tfrecord-00003-of-00150".
-    raw_files = sorted(RAW_DIR.glob("*.tfrecord-*"))
-    if not raw_files:
+    waymo_files = sorted(RAW_DIR.glob("*.tfrecord-*"))
+    if not waymo_files:
         print(f"No Waymo files found in {RAW_DIR}")
         return
 
-    for raw_file in raw_files:
+    for waymo_file in waymo_files:
         # "validation.tfrecord-00003-of-00150" -> split "validation", number "00003"
-        split, rest = raw_file.name.split(".tfrecord-")
+        split, rest = waymo_file.name.split(".tfrecord-")
         number = rest.split("-")[0]
 
         # Test file: Waymo's chosen cars only. Training files: every valid car.
-        if raw_file.name in TEST_FILES:
-            out_file = TEST_DIR / f"{split}-{number}.npz"
-            targets = "predict"
+        if waymo_file.name in TEST_FILES:
+            example_file = TEST_DIR / f"{split}-{number}.npz"
+            which = "chosen"
         else:
-            out_file = TRAIN_DIR / f"{split}-{number}.npz"
-            targets = "all"
+            example_file = TRAIN_DIR / f"{split}-{number}.npz"
+            which = "all"
 
-        if out_file.exists():
-            print(f"skip    {raw_file.name} (already converted)")
+        if example_file.exists():
+            print(f"skip    {waymo_file.name} (already converted)")
             continue
 
-        num_examples = convert_tfrecord(raw_file, out_file, targets=targets)
-        print(f"wrote   {out_file.relative_to(PROJECT_ROOT)}: {num_examples} examples")
+        num_examples = convert_waymo_file(waymo_file, example_file, which=which)
+        print(f"wrote   {example_file.relative_to(PROJECT_ROOT)}: {num_examples} examples")
 
 
 if __name__ == "__main__":

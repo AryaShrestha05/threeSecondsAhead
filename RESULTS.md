@@ -1,9 +1,9 @@
 # Results
 
 3-second trajectory prediction, 1 s of history at 10 Hz. Lower is better.
-Reproduce with `uv run python scripts/eval_baselines.py`.
+Reproduce with `uv run python scripts/evaluate_baselines.py`.
 
-**Eval set:** Waymo Open Motion Dataset, validation shard `00000`: 1,039 vehicles from 282 scenes
+**Eval set:** Waymo Open Motion Dataset, validation file `00000`: 1,039 vehicles from 282 scenes
 (Waymo's `tracks_to_predict`, vehicles valid for the full 3 s future).
 
 | Model | minADE@1 (m) | minFDE@1 (m) | MR@1, 2 m |

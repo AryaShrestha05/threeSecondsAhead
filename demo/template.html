@@ -81,6 +81,20 @@
 </main>
 
 <script>
+/*
+  HOW THIS PAGE WORKS
+  scripts/make_demo.py does all the maths in Python, then pastes the results in place of
+  DATA below (cars, their past, their real future, every guesser's path, the scores).
+  This script only draws them.
+
+  Parts, top to bottom:
+    geometry helpers   pointAt / headingAt: where a path is at any time t (in between the 0.1 s points)
+    draw()             builds the picture as SVG shapes, in metres: grid, miss zone, past dots,
+                       real path, guess arrows, ghost cars, gap labels, real car
+    select()           switch to another car
+    togglePlay, tick   the animation: move the clock forward and redraw, ~60 times a second
+  On screen y points down, but in our data +y is left, so every point's y is flipped (see P).
+*/
 const DATA = /*__DATA__*/null;
 const COLORS = ["var(--g0)", "var(--g1)", "var(--g2)"];
 const HEX = ["#4ea8ff", "#ffb547", "#c58cff"];
